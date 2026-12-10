@@ -280,7 +280,87 @@ Fərqli binding phrase fərqli `UID[2..5]` yaradır və əlaqə ardıcıl **4 m�
 ---
 
 ## 6. Protokollar: CRSF və Efir
-*(Mərhələ 7-də doldurulacaq)*
+
+### 6.1. CRSF çərçivə formatı və CRC8 polinomu
+`src/include/crsf_protocol.h` (sətir 31–66), `src/lib/CrsfProtocol/CRSFRouter.h` və `src/lib/CRC/crc.cpp` fayllarının təhlili əsasında CRSF paket strukturu 5 sahədən ibarətdir:
+
+```text
++-------------+-----------+-----------+----------------------+-------------+
+| Sync / Addr |    Len    |   Type    |       Payload        |    CRC8     |
+|   (1 bayt)  | (1 bayt)  | (1 bayt)  |      (N bayt)        |  (1 bayt)   |
++-------------+-----------+-----------+----------------------+-------------+
+  0xC8 (FC)     N + 2 B     məs: 0x16   məs: 22 B (16 kanal)   |<-- CRC8 ->|
+                                        |<----- CRC8 hesablanan sahə ----->|
+```
+
+- **`Sync / Addr` (`1 bayt`):** Standart sinxronizasiya / ünvan baytı **`0xC8`** (`CRSF_SYNC_BYTE` / `CRSF_ADDRESS_FLIGHT_CONTROLLER`; həmçinin marşrutlamada `0xEA` Radio Transmitter, `0xEC` CRSF Receiver, `0xEE` CRSF Transmitter qəbul olunur).
+- **`Len` (`1 bayt`):** `Len = sizeof(Type) + sizeof(Payload) + sizeof(CRC8) = N + 2` (maksimum çərçivə ölçüsü `64` bayt, `Len <= 62`).
+- **`CRC8` (`1 bayt`):** **DVB-S2 standartlı `0xD5` polinomu** (`x^8 + x^7 + x^6 + x^4 + x^2 + 1`, `GENERIC_CRC8(0xD5)`, başlanğıc qiymət `0x00`, MSB-first). CRC yalnız **`[Type .. Payload sonu]`** baytları üzrə hesablanır (`Sync` və `Len` daxil edilmir).
+
+### 6.2. `RC_CHANNELS_PACKED` (`0x16`) paketinin bit səviyyəsində quruluşu və skriptlə deşifrəsi
+- **Quruluş (`crsf_channels_s`):** `Type = 0x16` (`CRSF_FRAMETYPE_RC_CHANNELS_PACKED`). `16` idarəetmə kanalının hər biri **`11 bit`** (`0..2047`) işarəsiz tam ədəd kimi little-endian bit axını şəklində sıxlaşdırılır: `16 × 11 bit = 176 bit = 22 bayt` payload (`Len = 22 + 2 = 24 = 0x18`, ümumi çərçivə = **`26 bayt`**).
+  - Məsələn, `Byte[0]` daxilində `ch0[7:0]`, `Byte[1]` daxilində `ch0[10:8]` (aşağı 3 bit) və `ch1[4:0]` (yuxarı 5 bit), `Byte[2]` daxilində `ch1[10:5]` və `ch2[1:0]` yerləşir; hər `8` kanaldan bir (`88 bit = 11 bayt`) bit sərhədi yenidən tam bayta düşür.
+- **Tik → Mikrosaniyə xəritələnməsi (`crsf_protocol.h:19–25, 412`):**
+  - `172` (`CRSF_CHANNEL_VALUE_STD_MIN`) → **`988 µs`** (`-100%`)
+  - `191` (`CRSF_CHANNEL_VALUE_1000`) → **`1000 µs`**
+  - `992` (`CRSF_CHANNEL_VALUE_MID`) → **`1500 µs`** (`0%`, mərkəz)
+  - `1792` (`CRSF_CHANNEL_VALUE_2000`) → **`2000 µs`**
+  - `1811` (`CRSF_CHANNEL_VALUE_STD_MAX`) → **`2012 µs`** (`+100%`)
+- **Betaflight üçün ExpressLRS telemetriya kanalları (`src/src/rx-serial/SerialCRSF.cpp:51–63`):** Standart rejimdə RX `PackedRCdataOut` strukturunun son iki kanalına bağlantı göstəricilərini yerləşdirir:
+  - **`ch14` (`CH15` / Betaflight `AUX11`):** **LQ (`0..100%`)** (`191..1792` tik → `1000..2000 µs`)
+  - **`ch15` (`CH16` / Betaflight `AUX12`):** **RSSI dBm**
+- **26-baytlıq real çərçivənin `simulations/test_05_crsf_air_failsafe.py` ilə deşifrəsi:**
+  - **Xam Hex (`26 B`):** `C8 18 16 E0 03 DF 2F C0 07 70 F0 B1 62 E2 E0 03 1F F8 C0 07 3E F0 01 1C AE 8C`
+  - **Başlıq və CRC:** `Sync = 0xC8`, `Len = 0x18` (`24 B`), `Type = 0x16`, `CRC8 = 0x8C` (`0xD5` polinomu ilə doğrulandı).
+  - **Açılmış kanallar:** `CH1 (Roll) = 992 (1500 µs)`, `CH2 (Pitch) = 992 (1500 µs)`, `CH3 (Throttle) = 191 (1000 µs)`, `CH4 (Yaw) = 992 (1500 µs)`, `CH5 (AUX1 Arm) = 1792 (2000 µs, ARMED)`, `CH7 = 172 (988 µs)`, `CH8 = 1811 (2012 µs)`, **`CH15 (AUX11) = 1792 → LQ = 100%`**, **`CH16 (AUX12) = 1392 → 1750 µs (RSSI)`**.
+
+### 6.3. Handset ↔ TX və RX ↔ FC baud sürətləri: fərqin səbəbi və dəyişdirilmə yeri
+- **Handset (Radiomaster T14 / EdgeTX) ↔ TX:** Standart **`400 000 Bd`**. `src/lib/Handset/CRSFHandset.cpp` (sətir 42, 496–576) ESP32-S3 `UART0` aparat `UART_AUTOBAUD_REG(0)` impulslarını ölçərək `TxToHandsetBauds[] = {400000, 115200, 5250000, 3750000, 1870000, 921600, 2250000}` siyahısından uyğun sürəti və siqnal inversiyasını avtomatik seçir. Sürət pultda **EdgeTX → Model Setup → External RF → Baudrate** menyusundan dəyişdirilir.
+- **RX ↔ Betaflight FC (`UART3`):** Standart **`420 000 Bd`** (`src/src/rx_main.cpp:1278` → `serialBaud = firmwareOptions.uart_baud`). Bu dəyər yığım vaxtı `src/user_defines.txt`-də `-DRCVR_UART_BAUD=<baud>` seçimi ilə, iş vaxtı isə RX-in **Web UI** səhifəsində (`http://10.0.0.1` → `rcvr-uart-baud`) dəyişdirilir.
+- **Niyə fərqlidir?** Tarixi aparat məhdudiyyəti: TBS Crossfire yaradılarkən FrSky Taranis (STM32F2, OpenTX/EdgeTX) pultlarının xarici JR yuvasındakı `S.Port` yarım-dupleks transiveri və taymer böləcəyi dəqiq `400 000 Bd` dəstəkləyirdi. Əksinə, qəbuledici ilə uçuş kontrolleri (FC) arasındakı tam-dupleks UART spesifikasiyası TBS və Betaflight tərəfindən `420 000 Bd` kimi standartlaşdırılıb. TX və RX bir-birinə RF (`OTA4`/`OTA8`) vasitəsilə bağlı olduğundan iki UART şininin fərqli sürətdə işləməsi tam müstəqildir.
+
+### 6.4. TX modulunda 1-məftilli yarım-dupleks (`1-wire half-duplex`) iş prinsipi (`GPIO 4`)
+`configs/tx_hardware.json` faylında `"serial_rx": 4, "serial_tx": 4` təyin edildiyi üçün `CRSFHandset.cpp` (sətir 59, 331, 364–411) JR yuvasının tək `S.Port / DATA` xəttini zaman-bölgülü sorğu-cavab rejimində idarə edir:
+1. **Dinləmə fazası (`duplex_set_RX()`):** `GPIO 4` girişə (`GPIO_MODE_INPUT`) keçirilir və ESP32-S3 GPIO Matrix vasitəsilə `U0RXD_IN_IDX` siqnalına bağlanır (inversiya rejiminə uyğun daxili `pulldown`/`pullup` qoşulur). `400 000 Bd`-də `26` baytlıq (`260` bit, `8N1`) RC paketinin ötürülməsi cəmi **`650.0 µs`** çəkir.
+2. **Telemetriya cavab fazası (`duplex_set_TX()`):** Pultdan düzgün CRC-li RC paketi alındıqdan dərhal sonra növbədə telemetriya paketi varsa, `GPIO 4` çıxışa (`GPIO_MODE_OUTPUT`) çevrilir, **`U0RXD_IN_IDX` girişi sabit məntiqi səviyyəyə (`0x30`/`0x38`) ayrılır ki, UART0 öz göndərdiyi baytları oxuyub əks-səda (`self-echo`) yaratmasın**, `U0TXD_OUT_IDX` isə `GPIO 4`-ə qoşulur. Paket ötürülüb UART FIFO boşaldıqdan (`flush`) dərhal sonra pin yenidən `duplex_set_RX()` vəziyyətinə qaytarılır (`10 000 µs`-lik `100Hz` dövründə `>8.5 ms` təmiz ehtiyat vaxt qalır).
+
+### 6.5. `FCC915` tezlik diapazonu və `100Hz` LoRa efir parametrləri
+- **`FCC915` tezlik planı (`src/lib/FHSS/FHSS.cpp:20`):** **`903.500 MHz` – `926.900 MHz`**, cəmi **`40` kanal**, kanal addımı `(926.9 - 903.5) / 39 = 600 kHz`, mərkəz/sinxronizasiya kanalı `ch 20 = 915.500 MHz`.
+- **`100Hz` rejiminin parametrləri (`src/src/common.cpp:37, 59` → `RATE_LORA_900_100HZ`, indeks `5`, `src/lib/OTA/OTA.h`):**
+  - **Modulyasiya:** Sub-GHz LoRa (`RadioBandMod::Combined::LORA_900`)
+  - **Zolaq eni (`BW`):** **`500 kHz`** (`LR11XX_RADIO_LORA_BW_500`)
+  - **Yayılma əmsalı (`SF`):** **`SF7`** (`LR11XX_RADIO_LORA_SF7`)
+  - **Kodlama dərəcəsi (`CR`):** **`4/7`** (`LR11XX_RADIO_LORA_CR_4_7`), preambula = **`8` simvol**
+  - **OTA paket ölçüsü və TOA:** **`OTA4_PACKET_SIZE = 8 bayt`**, efirdə qalma müddəti (`TOA`) = **`8770 µs`** (`10 000 µs` dövrün `87.7%`-i)
+  - **FHSS və Telemetriya:** `FHSShopInterval = 4` (hər `40 ms`-də bir tezlik sıçrayışı), standart telemetriya nisbəti `TLM_RATIO_1_32` (`1:32`)
+  - **Qəbuledici həssaslığı (`RXsensitivity`):** **`-117 dBm`**
+
+### 6.6. LR1121 Sub-GHz (`900 MHz`) üçün bütün dəstəklənən paket sürətləri
+`src/src/common.cpp` (sətir 32–40 və 54–62) daxilində LR1121-in `LORA_900` zolağı üçün təyin edilmiş bütün **9 paket rejimi**:
+
+| İndeks | Rejim (`enum`) | Modulyasiya / `BW` | `SF` / Bitrate | `CR` / `Fdev` | Paket (`OTA`) | İnterval (`µs`) | `TOA` (`µs`) | Standart TLM | Həssaslıq (`dBm`) |
+| :---: | :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| `0` | `1000Hz 8ch` (`FSK`) | GFSK / `467 kHz` | `300 kbps` | `Fdev 100 kHz` | `13 B` (`OTA8`) | `1000` | `658` | `1:128` | `-101` |
+| `1` | `250Hz` | LoRa / `500 kHz` | `SF5` | `4/8` | `8 B` (`OTA4`) | `4000` | `3216` | `1:64` | **`-111`** |
+| `2` | `200Hz 8ch` (`Full`) | LoRa / `500 kHz` | `SF5` | `4/7` | `13 B` (`OTA8`) | `5000` | `4240` | `1:64` | `-111` |
+| `3` | `200Hz` | LoRa / `500 kHz` | `SF6` | `4/7` | `8 B` (`OTA4`) | `5000` | `4380` | `1:64` | `-112` |
+| `4` | `100Hz 8ch` (`Full`) | LoRa / `500 kHz` | `SF6` | `4/8` | `13 B` (`OTA8`) | `10000` | `6690` | `1:32` | `-112` |
+| **`5`** | **`100Hz` *(Hədəf)*** | **LoRa / `500 kHz`** | **`SF7`** | **`4/7`** | **`8 B` (`OTA4`)** | **`10000`** | **`8770`** | **`1:32`** | **`-117`** |
+| `6` | `50Hz` | LoRa / `500 kHz` | `SF8` | `4/7` | `8 B` (`OTA4`) | `20000` | `18560` | `1:16` | `-120` |
+| `7` | `25Hz` | LoRa / `500 kHz` | `SF9` | `4/7` | `8 B` (`OTA4`) | `40000` | `29950` | `1:8` | **`-123`** |
+| `8` | `D50Hz` (`DVDA`) | LoRa / `500 kHz` (4×) | `SF6` | `4/7` | `8 B` (`OTA4`) | `5000` (×4) | `4380` | `Off` | `-112` |
+
+### 6.7. Failsafe zənciri: pult söndürüldükdə `TX → RX → Betaflight FC` xronologiyası
+`CRSFHandset.cpp:47`, `tx_main.cpp:713–719`, `devSerialIO.cpp:229`, `SerialCRSF.cpp:32` və `rx_main.cpp:2097` əsasında pult `t = 0 ms` anında söndürüldükdə zəncir aşağıdakı ardıcıllıqla işləyir:
+
+1. **Ssenari A — Real uçuş / JR yuvasından qidalanma (TX qidası pultla birlikdə kəsilir):**
+   - **`t = 0 ms` (TX):** Pult və TX modulu enerjisiz qalır, LR1121-in efirə `100Hz` (`10 ms`) OTA paket ötürməsi dərhal dayanır.
+   - **`t = 10 ms` (RX → FC UART):** SBUS-dan fərqli olaraq CRSF-də `devSerialIO.cpp:229` (`confirmFrameAvailable(ctx)`) yalnız yeni OTA paketi gəldikdə `true` qaytarır. Yeni paket gəlmədiyi üçün `SerialCRSF::sendRCFrame()` `UART3` xəttinə `RC_CHANNELS_PACKED` göndərməyi **dərhal dayandırır**.
+   - **`t ≈ 100 ms` (Betaflight Stage 1 — `RXLOSS`):** Betaflight `UART3`-də sonuncu RC çərçivəsindən `100 ms` keçdikdə kanalları etibarsız sayır və OSD/Configurator-da `RXLOSS` bayrağını qaldırır.
+   - **`t ≈ 500 ms` (Betaflight Stage 2 — Failsafe):** Standart `failsafe_delay = 4` (`0.4 s = 400 ms`) bitdikdə Stage 2 Failsafe (Drop / Land / GPS Rescue) aktivləşir — **tapşırığın `< 1 s` qəbul meyarı (`~0.5 s`) tam təmin edilir**.
+   - **`t = 3500 ms` (RX daxili hal keçidi):** RX `DisconnectTimeoutMs = 3500 ms` ərzində FHSS ardıcıllığını izləməyə davam edir; paket gəlmədikdə `LostConnection(true)` ilə `disconnected` rejiminə (`915.5 MHz` sync kanalında gözləməyə, `60 s` sonra isə Auto-WiFi-a) keçir. Pult yenidən yandırıldıqda `UARTconnected()` `syncspam` başladır və `LOCK_ON_FIRST_CONNECTION` sayəsində link `< 200–500 ms` ərzində avtomatik bərpa olunur.
+2. **Ssenari B — Masaüstü (Bench) sınaq qeydi (TX ayrıca USB kabeli ilə PC-dən qidalanırsa):**
+   - Pult söndürüldükdə TX-in USB qidası kəsilmədiyi üçün `CRSFHandset::UARTwdt()` `UARTwdtInterval = 1000 ms` tamamlanana qədər gözləyir və yalnız `t = 1000 ms`-də `UARTdisconnected()` daxilində `hwTimer::stop()` çağıraraq RF ötürməni dayandırır (`Stage 2 ≈ 1500 ms`). Buna görə T9 fiziki testində `< 1 s` ölçümü zamanı TX birbaşa pultun JR yuvasından qidalandırılmalıdır.
 
 ---
 
@@ -385,6 +465,9 @@ pio run -d src -e Unified_ESP32S3_LR1121_RX_via_UART
 
 ### 8.4. Test #4 — `UID`, `FHSS` Ardıcıllığı və `OTA` Efir Linki Simulyatoru (`simulations/test_04_uid_fhss_ota.py`, Commit `34ceb3d4`)
 - `lr1121-intern-01` → `UID = [27, 145, 247, 170, 205, 123]`, `OTA_VERSION_ID = 4`, `FHSS Seed = 0xF7AACD7F`, `OtaCrcInitializer = 0xC97B`, `FCC915` 240-addımlı FHSS invariantları və eyni phrase (`100% LQ`) vs fərqli phrase (`0% LQ`) 4-qatlı paket simulyasiyası doğrulandı (`5/5 PASSED`, cəmi **`19 passed in 0.24s`**).
+
+### 8.5. Test #5 — CRSF `0xD5` Dekoderi, LR1121 900 MHz Paket Rejimləri və Failsafe Simulyatoru (`simulations/test_05_crsf_air_failsafe.py`, Commit `355c2578`)
+- `crsf_protocol.h` və `OTA.h` sabitlərinin (`0xC8`, `0x16`, `172/191/992/1792/1811`, `OTA4 = 8 B`, `OTA8 = 13 B`) yoxlanması, `26` baytlıq `RC_CHANNELS_PACKED` çərçivəsinin bit-səviyyəli kodlanması/deşifrəsi (`AUX11 = LQ`, `AUX12 = RSSI` və 1-bit CRC8 `0xD5` xəta rəddi daxil), `400 000 Bd` yarım-dupleks (`650.0 µs`) və `420 000 Bd` (`619.05 µs`) vaxt büdcəsi, `common.cpp`-dəki bütün 9 LR1121 Sub-GHz rejimi (`250Hz = -111 dBm`, `100Hz = -117 dBm`, `25Hz = -123 dBm` → hər addımda `+6 dB` / `~2x` məsafə) və `TX → RX → Betaflight FC` Failsafe zamanlaması (`500 ms < 1000 ms`) doğrulandı (`5/5 PASSED`, ümumi paket: **`24 passed in 0.26s`**).
 
 ---
 
