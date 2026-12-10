@@ -211,7 +211,71 @@ BUSY : ─────────────┐               ┌────�
 ---
 
 ## 5. İdentifikatorlar: `binding phrase` → `UID`
-*(Mərhələ 6-da tam doldurulacaq; ilkin yığım təsdiqi: `UID bytes: 27,145,247,170,205,123`)*
+## 5. İdentifikatorlar: `binding phrase` → `UID` (Mərhələ 6)
+
+### 5.1. `src/python/build_flags.py` faylında `binding phrase` → `UID` çevrilmə alqoritmi
+`src/python/build_flags.py` (sətir 39–40 və 66–71) yığma zamanı `src/user_defines.txt` faylını sətir-sətir oxuyaraq aşağıdakı alqoritmi icra edir:
+1. Hər sətirin əvvəlindəki və sonundakı boşluqlar təmizlənir (`define = define.strip()`).
+2. Əgər sətir `-D` ilə başlayırsa və içərisində `MY_BINDING_PHRASE` açar sözü varsa, təkcə dırnaq içindəki ifadə deyil, **`-DMY_BINDING_PHRASE="..."` şəkilli bütöv kompilyasiya sətri** UTF-8 bayt massivininə çevrilir (`define.encode()`).
+3. Bu bayt massivindən **128-bitlik (16 bayt) MD5** xülasəsi (`hashlib.md5(...).digest()`) hesablanır.
+4. MD5 nəticəsinin **ilk 6 baytı (`digest()[0:6]`)** kəsilib götürülür; vergüllə birləşdirilərək həm C++ preprosessoruna `-DMY_UID=b0,b1,b2,b3,b4,b5` bayrağı kimi, həm də proşivka sonuna yazılan `OPTIONS_JSON["uid"]` massivi kimi ötürülür.
+
+### 5.2. `lr1121-intern-01` üçün əl/Python hesablaması və yığma çıxışı ilə müqayisə
+- **MD5 funksiyasının dəqiq girişi (38 bayt):** `-DMY_BINDING_PHRASE="lr1121-intern-01"`
+  *(Diqqət: Yalnız `"lr1121-intern-01"` heşlənsəydi, tamam fərqli və yanlış UID alınardı).*
+- **Hesablanmış MD5 ilk 6 baytı:**
+  - **Hex formatında:** `0x1B, 0x91, 0xF7, 0xAA, 0xCD, 0x7B`
+  - **Onluq formatda:** `27, 145, 247, 170, 205, 123`
+- **PlatformIO yığma çıxışındakı sətir:** `UID bytes: 27,145,247,170,205,123` → **100% üst-üstə düşür.**
+
+### 5.3. `UID`-in efirdə istifadə olunduğu 4 əsas mexanizm
+ExpressLRS efirdə `UID`-in son 4 baytını (`UID[2..5]` — 32-bitlik Master UID; `OTA.cpp:49` `OtaUidIsBound`) dörd müstəqil qatda istifadə edir:
+
+1. **FHSS tezlik sıçrayışı ardıcıllığı (`src/lib/OTA/OTA.cpp:41–45`, `src/lib/FHSS/FHSS.cpp:104–178`, `random.cpp:6–25`):**
+   `OtaGetUidSeed()` funksiyası `UID[2..5]` və `OTA_VERSION_ID` əsasında 32-bitlik toxum yaradır. `FHSSrandomiseFHSSsequenceBuild()` bu toxumla xətti konqruent PRNG-ni (`seed = (214013 * seed + 2531011) % 2^31`) işə salaraq 240 elementlik (`(256 / 40) * 40`) `FHSSsequence[]` massivində sinxron kanaldan (`ch20 = 915.500 MHz`) başqa bütün 40 kanalın sıçrayış sırasını qarışdırır (`tx_main.cpp:470`, `rx_main.cpp:325`).
+2. **Paket CRC-sinin başlanğıc dəyəri (`src/lib/OTA/OTA.cpp:28–39, 475–502`):**
+   `OtaUpdateCrcInitFromUid()` funksiyası `UID[4]` və `UID[5]` baytlarını `OTA_VERSION_ID << 8` ilə XOR edərək 16-bitlik `OtaCrcInitializer` sabitini formalaşdırır. Hər OTA paketinin CRC-si hesablanarkən və RX-də yoxlanarkən `OtaCrcInitializer ^ nonceValidator` başlanğıc dəyəri kimi götürülür.
+3. **Sinxron (`SYNC`) paket yoxlaması (`src/src/tx_main.cpp:408–415`, `src/src/rx_main.cpp:1001–1012, 1067`):**
+   TX hər sinxron paketə `syncPtr->UID4 = UID[4]` və `syncPtr->UID5 = UID[5]` (ModelMatch aktivdirsə aşağı 6 bit `(~modelId) & 0x3F` ilə XOR-lanır) yazır. RX `ProcessRfPacket_SYNC()` daxilində `otaSync->UID4 == UID[4]` və `UID5`-in yuxarı 2 bitinin (`~0x3F`) uyğunluğunu yoxlayır (cəmi 10 bit açıq SYNC sahəsində, 16 bit CRC toxumunda, 32 bit FHSS ardıcıllığında təsdiqlənir).
+4. **IQ inversiyası və FSK SyncWord (`tx_main.cpp:437, 473`, `rx_main.cpp:308, 328`, `LR1121.cpp:185–191`):**
+   `bool invertIQ = InBindingMode || (UID[5] & 0x01);` ifadəsi ilə `UID[5]`-in tək/cütlüyünə görə məntiqi IQ bayrağı seçilir (bizdə `0x7B & 1 = 1` → `true`; GFSK rejimlərində isə `UID[5]` və `UID[4]` birbaşa FSK SyncWord kimi ötürülür). *Mühüm LR1121 kod detalı:* 2.4 GHz LoRa-da bu bit çirp polarizasiyasını birbaşa tərsinə çevirir, lakin **900 MHz Sub-GHz LoRa rejimində** `LR1121.cpp:188–191` (`if (isSubGHz) inverted = LR11XX_RADIO_LORA_IQ_STANDARD;`) SX127x uyğunluğu üçün fiziki IQ rejimini standart saxlayır.
+
+### 5.4. Bizim `UID` üçün FHSS toxumu (seed) və CRC başlanğıc dəyərinin hex hesablanması
+`src/include/targets.h` (sətir 8) daxilindən: **`OTA_VERSION_ID = 4` (`0x04`)**.
+`UID = [0x1B, 0x91, 0xF7, 0xAA, 0xCD, 0x7B]` üçün:
+
+1. **FHSS toxumu (`OtaGetUidSeed()`, `OTA.cpp:43–44`):**
+   ```text
+   Seed = (UID[2] << 24) + (UID[3] << 16) + (UID[4] << 8) + (UID[5] ^ OTA_VERSION_ID)
+        = (0xF7 << 24)   + (0xAA << 16)   + (0xCD << 8)   + (0x7B ^ 0x04)
+        = 0xF7000000     + 0x00AA0000     + 0x0000CD00     + 0x0000007F
+        = 0xF7AACD7F  (onluq: 4,155,166,079)
+   ```
+   *(Bu toxumla `FCC915`-də yaranan ilk 10 FHSS kanalı: `ch20 (915.5 MHz, sync) → ch29 (920.9) → ch11 (910.1) → ch28 (920.3) → ch09 (908.9) → ch07 (907.7) → ch22 (916.7) → ch36 (925.1) → ch16 (913.1) → ch04 (905.9)`).*
+
+2. **CRC başlanğıc dəyəri (`OtaCrcInitializer`, `OTA.cpp:34–38`):**
+   ```text
+   OtaCrcInitializer = ((UID[4] << 8) | UID[5]) ^ (OTA_VERSION_ID << 8)
+                     = ((0xCD << 8) | 0x7B)     ^ (0x04 << 8)
+                     = 0xCD7B ^ 0x0400
+                     = 0xC97B  (onluq: 51,579)
+   ```
+
+### 5.5. Sual 5: Binding phrase olmadan yığılmış iki lövhə necə bağlanır? Pultdakı `Bind` əmri nə edir və niyə lazım deyil?
+- **Binding phrase olmadan bağlanma proseduru:**
+  1. `firmwareOptions.hasUID == false` olduqda **TX** öz ESP32 WiFi MAC ünvanını (`esp_read_mac(UID, ESP_MAC_WIFI_STA)`, `tx_main.cpp:1351`) özünün sabit Master `UID`-i kimi götürür.
+  2. **RX** isə `UID[2..5] == {0,0,0,0}` (`!OtaUidIsBound(UID)`, `rx_main.cpp:1747`) olduqda açılışda avtomatik (yaxud batareyanı 3 dəfə tez qoşub-ayırmaqla `GetPowerOnCounter() >= 3`, `rx_main.cpp:1738`) **`InBindingMode = true`** rejiminə keçir: `50Hz` bind sürətində, sinxron tezlikdə, `OtaCrcInitializer = OTA_VERSION_ID (0x0004)` və `invertIQ = true` ilə gözləyir.
+  3. Pultun ELRS Lua menyusundan **`[Bind]`** seçildikdə TX `EnterBindingMode()` (`tx_main.cpp:1004–1029`) funksiyası ilə müvəqqəti `50Hz` bind rejiminə (`OtaCrcInitializer = 4`) düşür və `SendUIDOverMSP()` (`tx_main.cpp:995–1002`) vasitəsilə öz `UID[2..5]` baytlarını `MSP_ELRS_BIND` paketində efirə ötürür. RX paketi qəbul edib (`rx_main.cpp:955`) həmin 4 baytı NVS konfiqurasiyasına (`config.SetUID(UID)`, `rx_main.cpp:918`) həkk edir və normal rejimə keçir.
+- **Bu layihədə `Bind` niyə lazım deyil və basıldıqda nə baş verir?**
+  - Hər iki lövhə `lr1121-intern-01` ilə yığıldığı üçün eyni `UID` artıq hər iki çipin flash yaddaşındadır; lövhələr yandırılan kimi avtomatik bağlanır və **`[Bind]` əmrinə ehtiyac yoxdur**.
+  - Pultda `[Bind]` basıldıqda TX aktiv `100Hz` linkini dayandırıb `25` paketlik (`BindingSpamAmount = 25`) bind yayımına keçir (RX isə artıq bound olduğuna görə buna məhəl qoymur). Bundan əlavə, **`tx_main.cpp:1565–1571`**-dəki `#if defined(RADIO_LR1121)` bloku 12-ci paketdə `SetRFLinkRate(RATE_DUALBAND_BINDING)` çağıraraq 2.4 GHz diapazonuna keçməyə cəhd edir; tək-diapazonlu (`power_values_dual` təyin edilməmiş) 915 MHz lövhədə bu keçid boş güc massivinə müraciət edərək pultda `Bind` əmrinin asılı qalmasına səbəb ola bilər (Bölmə 9).
+
+### 5.6. Sual 6: İki fərqli binding phrase ilə yığılmış TX və RX bir-birini nə üçün tutmur? (Kod səviyyəsində)
+Fərqli binding phrase fərqli `UID[2..5]` yaradır və əlaqə ardıcıl **4 mühafizə səviyyəsində** rədd edilir:
+1. **Fiziki çirp / SyncWord qatı (`tx_main.cpp:437, 473`, `rx_main.cpp:308, 328`):** 2.4 GHz LoRa-da `UID[5] & 1` fərqlidirsə demodulyator paketi fiziki qatda görmür; FSK rejimlərində isə `UID[5], UID[4]` aparat SyncWord uyğunsuzluğuna görə rədd edilir.
+2. **OTA CRC başlanğıc toxumu qatı (`OTA.cpp:34–38, 475–502`):** RX `915.500 MHz` sinxron kanalında gözləyərkən TX-in paketini qəbul etsə də, paketin CRC-sini öz `OtaCrcInitializer` dəyəri ilə hesablayır; `UID[4..5]` fərqli olduğundan `OtaValidatePacketCrc()` dərhal `false` qaytarır (simulyasiyamızda sinxron kanala düşən 4 paketin 4-ü də məhz bu addımda atıldı).
+3. **SYNC paketi identifikator yoxlaması (`rx_main.cpp:1004–1011`):** Təsadüfi CRC toqquşması baş versə belə, `ProcessRfPacket_SYNC()` daxilində `otaSync->UID4 != UID[4]` və `(otaSync->UID5 & ~0x3F) != (UID[5] & ~0x3F)` yoxlaması sinxronlaşmanı ləğv edir.
+4. **FHSS sıçrayış cədvəli fərqi (`OTA.cpp:41–45`, `FHSS.cpp:144–178`):** `OtaGetUidSeed()` 32-bitlik toxumu fərqli olduğu üçün TX və RX-in 240 addımlıq `FHSSsequence[]` massivləri tamamilə başqa tezliklərə sıçrayır (simulyasiyada 100 paketdən 96-sı heç eyni tezliyə düşmədi).
 
 ---
 
@@ -319,6 +383,9 @@ pio run -d src -e Unified_ESP32S3_LR1121_RX_via_UART
 - Müstəqil `spi_test_sketch` ikilik imicinin (`4MB` başlığı) və funksiyalarının yoxlanması, 16 MHz (`14.0 µs` naqil vaxtı) vs 4 MHz (`56.0 µs` naqil vaxtı) SPI ardıcıllığı simulyasiyası, 2-fazalı oxuma və `Stat1`/`Stat2` deşifrəsi, 32 MHz kvars qəzası (`HF_XOSC_START_ERR = 0x0020`), Bootloader rejimi (`type = 0xDF, Stat2[0] = 0`) və gecikməli `BUSY` (`t_BUSY`) yarışı testləri icra olundu (`6/6 PASSED`).
 - **Ümumi test paketi nəticəsi (`python -m pytest simulations/ -v`):** **`14 passed in 0.23s`**.
 
+### 8.4. Test #4 — `UID`, `FHSS` Ardıcıllığı və `OTA` Efir Linki Simulyatoru (`simulations/test_04_uid_fhss_ota.py`, Commit `34ceb3d4`)
+- `lr1121-intern-01` → `UID = [27, 145, 247, 170, 205, 123]`, `OTA_VERSION_ID = 4`, `FHSS Seed = 0xF7AACD7F`, `OtaCrcInitializer = 0xC97B`, `FCC915` 240-addımlı FHSS invariantları və eyni phrase (`100% LQ`) vs fərqli phrase (`0% LQ`) 4-qatlı paket simulyasiyası doğrulandı (`5/5 PASSED`, cəmi **`19 passed in 0.24s`**).
+
 ---
 
 ## 9. Qarşılaşılan Problemlər, Həllər və Atomik Commit Tarixçəsi
@@ -347,3 +414,5 @@ pio run -d src -e Unified_ESP32S3_LR1121_RX_via_UART
 - `68b2e5f6` — `docs(report): bolme 3 RF acari, TX/RX hardware.json analizi ve LittleFS simulyasiya neticelerini elave et`
 - `897e635e` — `feat(spi-test): ESP32-S3 ucun LR1121 asagi seviyyeli SPI test eskizini (16MHz/4MHz) elave et`
 - `013a356d` — `test(spi): Virtual LR1121 SPI cip emulyatoru, 16MHz/4MHz muqayisesi ve xeta ssenarileri testini elave et`
+- `ffc42b77` — `docs(report): bolme 4 LR1121 SPI protokolu, 6 sualin cavabi ve virtual cip simulyasiyasini elave et`
+- `34ceb3d4` — `test(uid-fhss): binding phrase->UID, FHSS seed/CRC hesablayicisi ve FCC915 link simulyatorunu elave et`
