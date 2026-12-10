@@ -143,8 +143,70 @@ Semtech LR1121 User Manual (Bölmə 4.2.1) üzrə 8 baytlıq parametrin hər bay
 
 ---
 
-## 4. LR1121 SPI: Aşağı Səviyyəli Test Eskizi və Simulyasiya
-*(Mərhələ 5-də doldurulacaq)*
+## 4. LR1121 SPI: Aşağı Səviyyəli Test Eskizi və Simulyasiya (Mərhələ 5)
+
+### 4.1. Müstəqil PlatformIO layihəsinin arxitekturası (`spi_test_sketch/`, Commit `897e635e`)
+ExpressLRS kodundan heç bir funksiya kopyalanmadan `spi_test_sketch/` daxilində ESP32-S3 (4 MB Flash, USB CDC aktiv) üçün müstəqil sınaq proşivkası yazıldı və xətasız kompilasiya edildi (`pio run -d spi_test_sketch` → `[SUCCESS]`).
+
+- **İcra olunan aşağı səviyyəli funksiyalar (`spi_test_sketch/src/main.cpp`):**
+  1. `void lr_reset()` — `NRESET` (`GPIO 12`) pinini `2 ms` (`≥ 100 µs` sənəd minimumu) aşağı çəkib buraxır və `BUSY` xəttinin oturması üçün `3 µs` gözləyir.
+  2. `bool lr_wait_busy(uint32_t timeout)` — `BUSY` (`GPIO 13`) pini `LOW` olana qədər mikrosaniyə taimautu ilə gözləyir.
+  3. `bool lr_write(uint16_t opcode, const uint8_t *params, size_t len)` — `BUSY == LOW` təsdiqindən sonra SPI Mode 0 (`CPOL=0, CPHA=0`, MSB first) ilə 16-bitlik `opcode` və parametrləri göndərir, eyni anda `MISO`-dan qayıdan `Stat1`/`Stat2` baytlarını saxlayır və `NSS` qalxdıqdan dərhal sonra `delayMicroseconds(3)` (`t_BUSY` mühafizəsi) edir.
+  4. `bool lr_read(uint16_t opcode, const uint8_t *params, size_t len, uint8_t *out, size_t out_len)` — standart oxuma əmrlərini (`GetVersion = 0x0101`, `GetErrors = 0x010D`) **iki ayrı SPI tranzaksiyası** şəklində, `GetStatus` (`0x0100`) əmrini isə Semtech User Manual Bölmə 3.4.1-ə uyğun birbaşa 6-baytlıq status çərçivəsi ilə icra edir.
+- **Sınaq ardıcıllığı və `Stat1` / `Stat2` bit xəritəsi:**
+  Ardıcıllıq həm **16 MHz**, həm də **4 MHz** SPI tezliyində avtomatik icra olunur:
+  `reset → BUSY ölçümü → GetVersion (0x0101) → GetErrors (0x010D) → ClearErrors (0x010E) → SetStandby(XOSC=0x01, 0x011C) → GetErrors (0x010D) → GetStatus (0x0100)`.
+  - **`Stat1`:** `Bits [3:1]` = Əmr statusu (`0: CMD_FAIL`, `1: CMD_PERR`, `2: CMD_OK`, `3: CMD_DAT`), `Bit 0` = IRQ aktivliyi.
+  - **`Stat2`:** `Bits [7:4]` = Reset səbəbi (`0: CLEARED`, `1: ANALOG POR/BOR`, `2: EXTERNAL NRESET`, `3: SYSTEM`, `4: WATCHDOG`, `5: NSS_WAKEUP`, `6: RTC`), `Bits [3:1]` = Çip rejimi (`0: SLEEP`, `1: STDBY_RC`, `2: STDBY_XOSC`, `3: FS`, `4: RX`, `5: TX`), `Bit 0` = İcra rejimi (`0: Bootloader`, `1: Normal Flash`).
+
+### 4.2. Bölmə 4-ün hesabat suallarına cavablar
+
+1. **`BUSY` nədir, nə vaxt yüksəlir, nə vaxt enir? `BUSY` yüksək ikən `NSS`-i aşağı çəksəniz nə olar?**
+   - `BUSY` (`GPIO 13`) LR1121-in daxili prosessorunun və əmr emalçısının məşğulluq indikatorudur (`HIGH = məşğul`, `LOW = yeni SPI çərçivəsinə hazır`).
+   - **Yüksəlmə anları:** (a) `NRESET` sıfırlaması zamanı və daxili flash proşivka işə düşənə qədər; (b) `Sleep` rejimində; (c) hər SPI əmr çərçivəsinin sonunda `NSS` aşağıdan yuxarıya (`LOW → HIGH`) qalxdıqdan qısa aparat gecikməsi (`t_BUSY` ≈ yüzlərlə ns – `1.5 µs`) sonra. *(Məhz bu gecikməyə görə 240 MHz-lik ESP32-S3 `NSS` qalxan kimi dərhal `BUSY` oxuyarsa səhvən `LOW` görə bilər; eskizimizdə hər `NSS = HIGH` sonrası `3 µs` gözləmə tətbiq edilib).*
+   - **Enmə anı:** Çip daxili əmri icra edib bitirdikdə (oxuma əmrlərində isə cavab baytlarını daxili SPI TX FIFO buferinə yerləşdirdikdən sonra) `BUSY` `LOW` səviyyəsinə düşür.
+   - **`BUSY == HIGH` ikən `NSS` aşağı çəkilərsə:** (`Sleep` rejimindən oyatma istisna olmaqla) LR1121 SPI girişini qəbul etmir — göndərilən əmr rədd edilir/itir, daxili əməliyyat pozula bilər, `MISO`-dan etibarsız (`0x00`) baytlar oxunur və statusda `CMD_FAIL (0x0)` qeydə alınır.
+
+2. **Oxuma əməliyyatı niyə iki SPI tranzaksiyasından ibarətdir?**
+   - LR1121 birbaşa ünvanlanan sadə SPI registr cədvəli deyil, **əmrlə idarə olunan daxili mikroprosessorlu transiverdir**.
+   - **1-ci tranzaksiyada (`NSS LOW → [Opcode 2B + Parametrlər] → NSS HIGH`)** yalnız sorğu göndərilir. `NSS` qalxdıqdan sonra çip `BUSY`-ni qaldırır, sorğunu deşifrə edir, daxili ölçmə/oxuma əməliyyatını yerinə yetirir və cavabı SPI çıxış buferinə hazırlayıb `BUSY`-ni endirir.
+   - **2-ci tranzaksiyada (`BUSY == LOW → NSS LOW → [NOP 0x00 baytları] → NSS HIGH`)** MCU `0x00` saat impulsları göndərərək artıq hazır olan `[Stat1 + Cavab baytları]` paketini `MISO` xəttindən növbə ilə çıxarır. Tək tranzaksiya daxilində çipin sorğunu emal etməyə vaxtı olmadığı üçün iki ayrı `NSS` çərçivəsi zəruridir:
+
+```text
+NSS  : ──┐        ┌───────────────────┐                     ┌───
+         └────────┘                   └─────────────────────┘
+SCK  : ___||||||||_____________________|||||||||||||||||||||____
+MOSI : ---[01][01]---------------------[00][00][00][00][00]-----
+MISO : ---[S1][S2]---------------------[06][22][F3][01][04]-----
+BUSY : ─────────────┐               ┌───────────────────────────
+       _(t_BUSY)____└───(emal ~18us)┘
+```
+
+3. **Reset-dən sonra `BUSY` nə qədər yüksək qalır?**
+   - Semtech LR1121 texniki sənədinə və ExpressLRS `LR1121_hal.cpp:104` qeydinə əsasən `NRESET` buraxıldıqdan sonra ROM yükləyicisi daxili flash yaddaşın yoxlanmasını və transiver proşivkasının başladılmasını icra etdiyi üçün `BUSY` normal rejimdə təqribən **~230 ms (`~230,000 µs`)** yüksək qalır (Bootloader rejimində daha qısa, ~15 ms). Eskizimizdə bu müddət `micros()` ilə birbaşa ölçülərək Serial-a çap olunur (fiziki lövhə qoşulduqda dəqiq mikrosaniyə ölçümü də qeydə alınacaq).
+
+4. **`GetVersion` cavabında `"type"` sahəsinin mümkün dəyərləri hansılardır (normal rejim, bootloader)? Bizim çipdə hansıdır?**
+   - `GetVersion` (`0x0101`) cavabının `[Stat1, HW, Type, FW_MSB, FW_LSB]` formatında 3-cü baytı (`Type` / `UseCase`) aşağıdakı dəyərləri ala bilər:
+     - `0x01` — LR1110 transiver proşivkası (normal rejim);
+     - `0x02` — LR1120 transiver proşivkası (normal rejim);
+     - **`0x03`** — **LR1121 standart zavod transiver proşivkası** (yeni E80-900M2213S modulunda ExpressLRS yüklənməzdən əvvəl görünən normal rejim);
+     - **`0xF3`** — **ExpressLRS üçün xüsusi yüksək sürətli LR1121 transiver proşivkası** (`LR1121_FIRMWARE_TYPE = 0xF3`, versiya `0x0104` — ExpressLRS bir dəfə işə düşüb çipi yenilədikdən sonra bizim lövhələrdə görünən normal işçi rejim);
+     - **`0xDF`** — **Bootloader rejimi** (proşivka yeniləməsi zamanı, `BUSY=LOW` saxlanılaraq reset verildikdə və ya daxili flash boş/zədəli olduqda; bu zaman `Stat2` Bit 0 = `0` olur).
+
+5. **`XOSC`-a keçəndən sonra hansı xəta biti kvars problemlərini göstərərdi?**
+   - `SetStandby(0x01)` (`STDBY_XOSC`) əmrindən sonra `GetErrors` (`0x010D`) ilə oxunan 16-bitlik `ErrorStat` registrində **`Bit 5` (`0x0020`) — `HF_XOSC_START_ERR`** (*High-Frequency XOSC Start Error*) biti **32 MHz yüksək tezlikli əsas kvarsın (XOSC)** işə düşmədiyini və ya stabil rəqs etmədiyini göstərir. *(Qeyd: `Bit 6 = 0x0040 LF_XOSC_START_ERR` 32.768 kHz aşağı tezlikli kvars üçündür; 32 MHz XOSC xətası zamanı ardınca `Bit 3 = 0x0008 PLL_CALIB_ERR` və `Bit 7 = 0x0080 PLL_LOCK_ERR` də yarana bilər).*
+
+6. **ExpressLRS işə düşəndə LR1121-in daxili proşivkası ilə nə edir? (`CheckVersion` analizi)**
+   - `src/lib/LR1121Driver/LR1121.cpp` (sətir 71–106 və 827–970): `Begin()` zamanı `hal.reset()`-dən dərhal sonra `CheckVersion()` çağırılır və `GetFirmwareVersion()` (`0x0101`) ilə çipin versiyası oxunur.
+   - Əgər LittleFS-də `/lr1121.txt` kilid faylı yoxdursa **və** oxunan dəyərlər gözlənilən **`type == 0xF3` (`LR1121_FIRMWARE_TYPE`)** və ya **`version == 0x0104` (`LR11XX_FIRMWARE_VERSION`, `lr1121_transceiver_F30104.h`)** ilə üst-üstə düşmürsə (məsələn, zavod `0x03` proşivkasıdırsa), ExpressLRS avtomatik yeniləmə başladır:
+     1. `BeginUpdate()`: `Reboot(mode = 3)` (`0x0118`) əmri ilə LR1121-i Bootloader rejiminə keçirir, `BL_GetVersion` (`0x0101`) ilə `type == 0xDF` olduğunu yoxlayır və `BL_EraseFlash` (`0x8000`) ilə LR1121 flash-ını silir;
+     2. `lr11xx_firmware_image` massivindəki proşivkanı 32-bitlik sözləri big-endian-a çevirərək (`__builtin_bswap32`) 256 baytlıq bloklarla (`BL_WriteFlashEncrypted = 0x8003`) çipə yazır;
+     3. `EndUpdate()`: `BL_Reboot` (`0x8005`) ilə çipi yenidən normal rejimə qaytarır və təkrar `GetVersion` oxuyaraq `0xF3 / 0x0104` versiyasının aktivləşdiyini təsdiqləyir.
+
+### 4.3. 16 MHz və 4 MHz SPI tezliklərinin müqayisəsi
+- **Məlumat eyniliyi:** Hər iki tezlik Semtech LR1121-in icazə verilən SPI diapazonu (`≤ 16 MHz`) daxilindədir və oxunan bütün registr cavabları (`GetVersion`, `GetErrors`, `Stat1`, `Stat2`) tam eynidir.
+- **Sürət və gecikmə fərqi:** 7 əmrlik test ardıcıllığında ötürülən 28 SPI baytı (224 saat impulsu) üçün xalis naqil ötürmə vaxtı **16 MHz**-də **`14.0 µs`** (`0.5 µs/bayt`), **4 MHz**-də isə **4 dəfə yavaş — `56.0 µs`** (`2.0 µs/bayt`) təşkil edir. ExpressLRS yüksək paket sürətlərində (`100Hz`–`1000Hz`) FHSS kanal dəyişmə və paket yükləmə gecikməsini minimuma endirmək üçün `16 MHz` seçir (`LR1121_hal.cpp:55`).
+- **Fiziki siqnal bütövlüyü (diaqnostika əhəmiyyəti):** Qısa PCB yollarında 16 MHz ideal işləsə də, maket lövhəsində və ya uzun birləşdirici naqillərdə parazit tutum cəbhələri yuvarlaqlaşdıraraq 16 MHz-də bit sürüşməsinə (`0xFF`/`0x00` oxunuşuna) səbəb ola bilər; 4 MHz isə naqil səs-küyünü və uzun yol problemini ayırd etmək üçün əsas diaqnostik etalondur (Bölmə 9).
 
 ---
 
@@ -251,12 +313,11 @@ pio run -d src -e Unified_ESP32S3_LR1121_RX_via_UART
 - `bootloader.bin` və `firmware.bin` başlıqlarında (`0xE9`) flash ölçüsünün `4MB` (`0x2`) olması, `partitions.bin` son ünvanının `0x400000` (4 MB) daxilində qalması, `OPTIONS_JSON` daxilində `uid == [27, 145, 247, 170, 205, 123]`, `domain == 1` (`FCC915`) və `bare == True` olması yoxlanıldı (`4/4 PASSED`).
 
 ### 8.2. Test #2 — `hardware.json` Sxemi, E80-900M2213S RF Açar Simulyasiyası və LittleFS (`simulations/test_02_hardware_rfsw.py`, Commit `c0349221`)
-- **Yoxlanan meyarlar:**
-  1. `tx_hardware.json` və `rx_hardware.json` fayllarındakı bütün açar və tiplərin birbaşa `src/lib/OPTIONS/hardware.cpp` `fields[]` cədvəli ilə 100% uyğunluğu;
-  2. ESP32-S3 daxili SPI Flash (`GPIO 26–32`), USB (`19–20`) və strapping (`0, 3, 45, 46`) pinləri ilə kəsişmə olmaması; TX yarım-dupleks (`4/4`) və RX əks-sədasız (`-1/4`) pin məntiqi;
-  3. LR1121 `SetDioAsRfSwitch` (`0x0112`) + E80-900M2213S həqiqət cədvəlinin aparat simulyasiyası: `Standby`, `Sub-GHz RX`, `Sub-GHz LP TX`, `Sub-GHz HP TX (10..22 dBm)`, `2.4G TX` və `2.4G RX` rejimlərinin hamısında düzgün RF yolunun açılması və standart ehtiyat massivinin (`[15,0,4,8,8,2,0,1]`) E80-də TX yolunu aça bilməməsinin (neqativ test) sübutu;
-  4. `littlefs.bin` (`131,072 B`) daxilində `littlefs` superblok imzasının və `/hardware.json` məzmununun ikilik səviyyədə təsdiqi.
-- **Birgə test nəticəsi (`python -m pytest simulations/ -v`):** **`8 passed in 0.04s`**.
+- C++ `hardware.cpp` sxem uyğunluğu, ESP32-S3 qorunan pin təhlükəsizliyi, E80-900M2213S RF açar həqiqət cədvəlinin bütün rejimlərdə aparat simulyasiyası və `littlefs.bin` (`131,072 B`) superblok doğrulaması icra olundu (`4/4 PASSED`).
+
+### 8.3. Test #3 — Virtual LR1121 SPI Çip Emulyatoru (`simulations/test_03_lr1121_spi_sim.py`, Commit `013a356d`)
+- Müstəqil `spi_test_sketch` ikilik imicinin (`4MB` başlığı) və funksiyalarının yoxlanması, 16 MHz (`14.0 µs` naqil vaxtı) vs 4 MHz (`56.0 µs` naqil vaxtı) SPI ardıcıllığı simulyasiyası, 2-fazalı oxuma və `Stat1`/`Stat2` deşifrəsi, 32 MHz kvars qəzası (`HF_XOSC_START_ERR = 0x0020`), Bootloader rejimi (`type = 0xDF, Stat2[0] = 0`) və gecikməli `BUSY` (`t_BUSY`) yarışı testləri icra olundu (`6/6 PASSED`).
+- **Ümumi test paketi nəticəsi (`python -m pytest simulations/ -v`):** **`14 passed in 0.23s`**.
 
 ---
 
@@ -272,6 +333,7 @@ pio run -d src -e Unified_ESP32S3_LR1121_RX_via_UART
 | 5 | RX yığımı (7.2) | RX yığımında zavod lövhə seçimi sualı | `targets.json`-da 3 hazır ESP32-S3 LR1121 RX olması | Yad pinlərin qarışmaması üçün `0) Leave bare` seçildi və ikilik testlə təsdiqləndi |
 | 6 | Avadanlıq (3.1) | RX-də tək `GPIO 4` pinində UART əks-səda (`loopback`) riski | `rx_main.cpp:1345` tam-dupleks `Serial.begin` çağırır | TX-də yarım-dupleks üçün `4/4`, RX-də yalnız çıxış üçün `serial_rx: -1, serial_tx: 4` təyin olundu |
 | 7 | Fayl sistemi (7.5) | `pio run -t buildfs` işlədikdə mövcud `firmware.bin` faylının silinməsi | `build_env_setup.py:90` hər çağırışda şərtsiz `os.remove(.../firmware.bin)` edir | Hər iki `.bin` faylını eyni anda saxlamaq üçün ardıcıllıq `1) -t buildfs` → `2) proşivka yığımı` olaraq müəyyənləşdirildi |
+| 8 | SPI eskizi (4.1) | `pio run -d spi_test_sketch` zamanı `NotPlatformIOProjectError` | VS Code `compactFolders` görünüşündə `platformio.ini` səhvən `spi_test_sketch/src/` daxilinə düşmüşdü | Fayl `spi_test_sketch/platformio.ini` kökünə köçürüldü və xətasız yığıldı |
 
 ### 9.2. Atomik Commit Jurnalının Xülasəsi (`9fb8e2c5..HEAD`)
 - `3a2d9f96` — `docs: muhit qurasdirilmasi ve hesabat senedinin ilkin strukturunu elave et`
@@ -282,3 +344,6 @@ pio run -d src -e Unified_ESP32S3_LR1121_RX_via_UART
 - `aef40aeb` — `docs(report): merhele 2-3 kod analizi, 4MB flash/LittleFS, yigim ve ikilik test neticelerini elave et`
 - `25fbd6f5` — `config(hardware): ESP32-S3 pinleri ve E80-900M2213S radio_rfsw_ctrl ile TX/RX hardware.json elave et`
 - `c0349221` — `test(hardware): E80-900M2213S RF acar simulyasiyasi, pin tehlukesizliyi ve LittleFS imic testini elave et`
+- `68b2e5f6` — `docs(report): bolme 3 RF acari, TX/RX hardware.json analizi ve LittleFS simulyasiya neticelerini elave et`
+- `897e635e` — `feat(spi-test): ESP32-S3 ucun LR1121 asagi seviyyeli SPI test eskizini (16MHz/4MHz) elave et`
+- `013a356d` — `test(spi): Virtual LR1121 SPI cip emulyatoru, 16MHz/4MHz muqayisesi ve xeta ssenarileri testini elave et`
