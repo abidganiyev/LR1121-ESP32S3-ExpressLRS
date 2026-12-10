@@ -447,7 +447,56 @@ pio run -d src -e Unified_ESP32S3_LR1121_RX_via_UART
 - **TX yaddaş sərfi:** `RAM: 20.9% (68,432 / 327,680 B)`, `Flash: 79.5% (1,563,373 / 1,966,080 B)`, yekun `firmware.bin` = `1,566,448 B` (`[SUCCESS]`)
 - **RX yaddaş sərfi:** yekun `firmware.bin` = `1,197,376 B` (`60.9%` / `1,966,080 B`), seçim: `0) Leave bare` (`[SUCCESS]`)
 
-*(Fiziki silmə, proşivka və fayl sistemi yükləmə komandaları tam prosedur kimi Mərhələ 8-də əlavə ediləcək.)*
+### 7.7. Terminaldan Yazma Proseduru (TX və RX Platalarının Sıfırdan Proqramlaşdırılması)
+
+#### Yazmadan əvvəl 3 məcburi təhlükəsizlik qaydası
+1. **Anten qaydası:** Hər iki E80-900M2213S moduluna USB/enerji verməzdən əvvəl **915 MHz anten mütləq qoşulmalıdır** (`HP PA` `+22 dBm`-ə qədər çıxış verdiyi üçün yüksüz ötürmə PA kaskadını zədələyə bilər).
+2. **Tək-plata USB qaydası:** TX və RX platalarının aparat hissəsi tam eyni olduğundan (`ESP32-S3 + LR1121`), proşivkaların səhv düşməməsi üçün **eyni anda kompüterə yalnız BİR plata qoşulur**. Yükləmə bitən kimi platanın üzərinə fiziki markerlə **`TX`** və ya **`RX`** etiketi vurulur və `esptool.py` çıxışındakı unikal `MAC` ünvanı qeyd edilir.
+3. **Bootloader rejimi (lazım gələrsə):** Yeni ESP32-S3 avtomatik yükləmə rejiminə keçməzsə, `BOOT` (`GPIO 0`) basılı saxlanılıb `RESET` (`EN`) basılıb-buraxılır, sonra `BOOT` buraxılır.
+
+#### A) 1-ci Plata — TX (`Unified_ESP32S3_LR1121_TX_via_UART`)
+*(Yalnız TX platası 915 MHz antenlə birlikdə USB-yə qoşulur)*
+
+1. **Flash yaddaşın tam təmizlənməsi (`erase` — köhnə NVS, `otadata` və SPIFFS qalıqlarını silir):**
+```cmd
+pio run -d src -e Unified_ESP32S3_LR1121_TX_via_UART -t erase
+```
+2. **TX `hardware.json` konfiqurasiyasının `0x3D0000` LittleFS bölməsinə yazılması (`uploadfs`):**
+```cmd
+if not exist src\data mkdir src\data
+copy /y configs\tx_hardware.json src\data\hardware.json
+pio run -d src -e Unified_ESP32S3_LR1121_TX_via_UART -t uploadfs
+```
+3. **TX əsas proşivkasının (`0x10000` `app0`) yığılıb yazılması (`upload`):**
+```cmd
+pio run -d src -e Unified_ESP32S3_LR1121_TX_via_UART -t upload
+```
+*(Qeyd: `build_env_setup.py:90` hər `pio run` çağırışında əvvəlki `firmware.bin`-i sildiyi üçün ardıcıllıq həmişə **`erase` → `uploadfs` → `upload`** şəklində icra olunur. Bitdikdən sonra platanı USB-dən ayırıb üzərinə **`TX`** yazın.)*
+
+#### B) 2-ci Plata — RX (`Unified_ESP32S3_LR1121_RX_via_UART`)
+*(TX ayrıldıqdan sonra yalnız RX platası 915 MHz antenlə birlikdə USB-yə qoşulur)*
+
+1. **Flash yaddaşın tam təmizlənməsi:**
+```cmd
+pio run -d src -e Unified_ESP32S3_LR1121_RX_via_UART -t erase
+```
+2. **RX `hardware.json` konfiqurasiyasının `0x3D0000` LittleFS bölməsinə yazılması:**
+```cmd
+copy /y configs\rx_hardware.json src\data\hardware.json
+pio run -d src -e Unified_ESP32S3_LR1121_RX_via_UART -t uploadfs
+```
+3. **RX əsas proşivkasının yığılıb yazılması (menyuda `0` — `Leave bare` seçilir):**
+```cmd
+pio run -d src -e Unified_ESP32S3_LR1121_RX_via_UART -t upload
+```
+*(Bitdikdən sonra platanı USB-dən ayırıb üzərinə **`RX`** yazın.)*
+
+#### Hər yükləmədə terminal çıxışında yoxlanmalı 5 nəzarət sətri
+1. **`UID bytes: 27,145,247,170,205,123`** — hər iki platada `lr1121-intern-01` ifadəsindən eyni UID-in alındığının təsdiqi;
+2. **`'-DRADIO_LR1121=1'` və `'-DRegulatory_Domain_FCC_915'`** — `build flags` siyahısında düzgün radio drayveri və tezlik domeninin aktivliyi;
+3. **`HARDWARE: ESP32S3 240MHz, 320KB RAM, 4MB Flash`** — 4 MB flash konfiqurasiyasının seçilməsi;
+4. **`Chip is ESP32-S3` və `MAC: xx:xx:xx:xx:xx:xx`** — platanın unikal aparat identifikatorunun qeydiyyatı (TX və RX MAC ünvanları fərqli olmalıdır);
+5. **`Hash of data verified.` və `[SUCCESS]`** — həm `0x3D0000` (LittleFS), həm də `0x10000` (`app0`) yazılmasının MD5 yoxlamasından keçməsi.
 
 ---
 
@@ -469,6 +518,35 @@ pio run -d src -e Unified_ESP32S3_LR1121_RX_via_UART
 ### 8.5. Test #5 — CRSF `0xD5` Dekoderi, LR1121 900 MHz Paket Rejimləri və Failsafe Simulyatoru (`simulations/test_05_crsf_air_failsafe.py`, Commit `355c2578`)
 - `crsf_protocol.h` və `OTA.h` sabitlərinin (`0xC8`, `0x16`, `172/191/992/1792/1811`, `OTA4 = 8 B`, `OTA8 = 13 B`) yoxlanması, `26` baytlıq `RC_CHANNELS_PACKED` çərçivəsinin bit-səviyyəli kodlanması/deşifrəsi (`AUX11 = LQ`, `AUX12 = RSSI` və 1-bit CRC8 `0xD5` xəta rəddi daxil), `400 000 Bd` yarım-dupleks (`650.0 µs`) və `420 000 Bd` (`619.05 µs`) vaxt büdcəsi, `common.cpp`-dəki bütün 9 LR1121 Sub-GHz rejimi (`250Hz = -111 dBm`, `100Hz = -117 dBm`, `25Hz = -123 dBm` → hər addımda `+6 dB` / `~2x` məsafə) və `TX → RX → Betaflight FC` Failsafe zamanlaması (`500 ms < 1000 ms`) doğrulandı (`5/5 PASSED`, ümumi paket: **`24 passed in 0.26s`**).
 
+### 8.6. Mərhələli Sınaqlar (`T1`–`T10`) İcra Vəziyyəti və Fiziki Stend Protokolu
+
+Fiziki lövhələr olmadığı mərhələdə `T1, T3, T4, T5` və protokol hesablamaları ikilik analiz + Python aparat emulyasiyası ilə tam doğrulandı; fiziki PCB-lər təhvil alındıqda icra ediləcək ardıcıl stend protokolu aşağıdakı kimidir:
+
+| Sınaq | Məqsəd | Hazırkı Status (Kod / Simulyasiya) | Fiziki Stenddə Yoxlama Addımı və Keçid Meyarı |
+| :---: | :--- | :--- | :--- |
+| **T1** | Proşivka yığımı (`TX` və `RX`) | **TAMAMLANDI** (`1.56 MB` TX, `1.19 MB` RX, `4MB` başlıq, `test_01`) | İkilik imiclər hazırdır |
+| **T2** | Qida və qısaqapanma yoxlaması | Hazır protokol | Enerji verməzdən əvvəl multimetrlə `3V3–GND` qısaqapanma yoxlaması, `3.30 V ± 5%` sabitliyi və 915 MHz antenlərin qoşulması |
+| **T3** | Aşağı səviyyəli SPI rabitəsi (`16 MHz` / `4 MHz`) | **KOD + EMULYASİYA TAMAMLANDI** (`spi_test_sketch/`, `test_03`) | `pio run -d spi_test_sketch -t upload -t monitor` → `HW=0x22`, `Type=0x03/0xF3`, `GetErrors=0x0000`, `Mode=2 (STDBY_XOSC)`, `Reset=0` |
+| **T4** | `hardware.json` və LittleFS | **TAMAMLANDI** (`tx/rx_hardware.json`, `littlefs.bin`, `test_02`) | Bölmə 7.7 ardıcıllığı ilə `erase` → `uploadfs` → `upload` |
+| **T5** | `UID`, `FHSS` və `OTA` Bind uyğunluğu | **TAMAMLANDI** (`UID=27,145,247,170,205,123`, `Seed=0xF7AACD7F`, `test_04`) | TX və RX eyni anda qidalandıqda əl ilə Bind etmədən sabit LED ilə dərhal bağlanmalıdır |
+| **T6** | Web UI (`10.0.0.1`), LR1121 FW və CW testi | Kod təhlili tamamlandı (`LR1121.cpp:71–106`, `163–168`) | `60 s` gözləyib `ExpressLRS TX` / `ExpressLRS RX` WiFi AP-yə (`expresslrs`) daxil olmaq: `http://10.0.0.1/hardware.html`-da pinləri, əsas səhifədə LR1121 versiyasının **`0xF3 / 0104`** olduğunu və **Continuous Wave (`915.5 MHz`)** rejimini yoxlamaq |
+| **T7** | Radiomaster T14 (EdgeTX) + TX linki | `GPIO 4` 1-wire `400 000 Bd` autobaud doğrulandı (`test_05`) | T14-də `External RF = CRSF (400k)`, `elrsV3.lua` skriptində `Packet Rate = 100Hz`, `Telem Ratio = Std (1:32)`, `TX Power = 10 mW (10 dBm, Dynamic=Off)` və yuxarı sağ küncdə **`C` (Connected)** simvolunu görmək |
+| **T8** | RX → Betaflight FC (`UART3`) CRSF və kanallar | `26 B` CRSF + `AUX11=LQ` / `AUX12=RSSI` doğrulandı (`test_05`) | RX `GPIO 4` → FC `UART3 RX` + ortaq `GND`; Betaflight `Ports: UART3 Serial RX = ON`, `Receiver: Serial / CRSF`, çubuqlar `1000–2000 µs` səlis hərəkət edir, **`AUX11` (`CH15`) = `100%` LQ (`2000 µs`)** |
+| **T9** | Failsafe (`< 1 s`) və avtomatik bərpa | Zamanlama modelləşdirildi (`500 ms < 1000 ms`, `test_05`) | TX birbaşa T14-ün JR yuvasından qidalanarkən pultu söndürmək: **`< 1 s` (`~0.5 s`) ərzində Betaflight `RXLOSS` / Failsafe** aktivləşir; pultu açdıqda link avtomatik bərpa olunur |
+| **T10** | `25Hz`, `100Hz`, `250Hz` müqayisəsi | Mənbə kodundan (`common.cpp`) riyazi müqayisə çıxarıldı | Lua-dan rejimləri dəyişib `LQ`, `RSSI dBm`, `SNR` və çubuq gecikməsini müqayisə etmək (aşağıdakı cədvəl) |
+
+#### T10 üçün `250Hz` vs `100Hz` vs `25Hz` Nəzəri və Praktiki Müqayisə Cədvəli (`10 dBm` TX gücü ilə)
+
+| Parametr | `250Hz` (`index 1`) | `100Hz` (`index 5` — Hədəf) | `25Hz` (`index 7`) | Mühəndislik nəticəsi |
+| :--- | :---: | :---: | :---: | :--- |
+| **LoRa Modulyasiyası** | `BW 500 / SF5 / CR 4/8` | **`BW 500 / SF7 / CR 4/7`** | `BW 500 / SF9 / CR 4/7` | Hər 4× sürət azalmasında `SF` +2 artır |
+| **Paket dövrü / `TOA`** | `4.0 ms` / `3.22 ms` | **`10.0 ms` / `8.77 ms`** | `40.0 ms` / `29.95 ms` | `25Hz`-də çubuq gecikməsi 10× böyükdür |
+| **Standart Telemetriya** | `1:64` | **`1:32`** | `1:8` | Aşağı sürətdə telemetriya sıxlığı artır |
+| **RX Həssaslığı (`common.cpp`)** | `-111 dBm` | **`-117 dBm`** | `-123 dBm` | Hər pillədə **`+6 dB`** həssaslıq qazancı |
+| **Link Büdcəsi (`10 dBm` TX ilə)** | `121 dB` | **`127 dB`** | `133 dB` | Friis düsturu: `+6 dB ≈ 2.0x` məsafə |
+| **Nisbi Sərbəst-Fəza Məsafəsi** | `1.0×` (baza) | **`~2.0×`** | **`~4.0×`** | `100Hz` gecikmə və məsafə arasında ən optimal balansdır |
+| **`DisconnectTimeoutMs`** | `3500 ms` | **`3500 ms`** | `6000 ms` | `25Hz`-də RX daxili qopma taymeri daha uzundur |
+
 ---
 
 ## 9. Qarşılaşılan Problemlər, Həllər və Atomik Commit Tarixçəsi
@@ -485,7 +563,17 @@ pio run -d src -e Unified_ESP32S3_LR1121_RX_via_UART
 | 7 | Fayl sistemi (7.5) | `pio run -t buildfs` işlədikdə mövcud `firmware.bin` faylının silinməsi | `build_env_setup.py:90` hər çağırışda şərtsiz `os.remove(.../firmware.bin)` edir | Hər iki `.bin` faylını eyni anda saxlamaq üçün ardıcıllıq `1) -t buildfs` → `2) proşivka yığımı` olaraq müəyyənləşdirildi |
 | 8 | SPI eskizi (4.1) | `pio run -d spi_test_sketch` zamanı `NotPlatformIOProjectError` | VS Code `compactFolders` görünüşündə `platformio.ini` səhvən `spi_test_sketch/src/` daxilinə düşmüşdü | Fayl `spi_test_sketch/platformio.ini` kökünə köçürüldü və xətasız yığıldı |
 
-### 9.2. Atomik Commit Jurnalının Xülasəsi (`9fb8e2c5..HEAD`)
+### 9.2. Fiziki Aparat Sınaqları Üçün Qabaqlayıcı Diaqnostika Matrisi
+| Simptom (Fiziki Testdə) | Ehtimal olunan kök səbəb | Yoxlama və aradan qaldırma addımı |
+| :--- | :--- | :--- |
+| `spi_test_sketch`-də `BUSY` daim `HIGH` qalır və ya `Type = 0x00 / 0xFF` | SPI/NRESET naqil xətası, `3.3V` çatışmazlığı və ya çipin lehim qüsuru | Multimetrlə `3.3V`, `GND`, `NSS(8)`, `SCK(9)`, `MOSI(10)`, `MISO(11)`, `NRESET(12)`, `BUSY(13)` bütövlüyünü yoxla; `4 MHz` testi ilə siqnal keyfiyyətini fərqləndir |
+| `GetErrors = 0x0020` (`HF_XOSC_START_ERR`) və `Mode != STDBY_XOSC` | E80-900M2213S daxilindəki `32 MHz` passiv kvars işə düşmür və ya səhvən `TCXO` aktiv edilib | `hardware.json`-da `radio_vtcxo` sahəsinin **olmadığını** yoxla (passiv XOSC tələb olunur) |
+| Web UI-da `Bad Radio` və ya LR1121 `0x03` / `0xDF` qalır | Zavod çipi hələ ExpressLRS-in `0xF3 / 0104` transiver imicinə yenilənməyib | LittleFS-də `/lr1121.txt` olmadığını təsdiqlə və sabit `3.3V` qida altında yenidən başlat (`CheckVersion()` avtomatik `0xF30104` yazır) |
+| Yan-yana məsafədə çox zəif `RSSI` (`-90..-105 dBm`) | Anten taxılmayıb və ya RF açar/PA yolu səhvdir | Anten konnektorunu, `"radio_rfo_hf": false` (`HP PA`) və `"radio_rfsw_ctrl": [3, 0, 0, 2, 1, 3, 0, 0]` dəyərlərini `http://10.0.0.1/hardware.html`-da doğrula |
+| Lua-da `C` var, lakin Betaflight-da kanallar hərəkət etmir | RX `GPIO 4` FC `UART3 TX`-ə bağlanıb, ortaq `GND` yoxdur və ya protokol səhvdir | RX `GPIO 4` → FC **`UART3 RX`** + ortaq `GND`; Betaflight `UART3 Serial RX = ON`, `Protocol = CRSF` (`420 000 Bd`) |
+| Pult söndürüləndə Betaflight Failsafe `~1.5 s` çəkir (`> 1 s`) | TX platası sınaq zamanı hələ PC-nin USB portundan qidalanır (`UARTwdtInterval = 1000 ms`) | USB kabelini TX-dən ayırıb TX-i birbaşa Radiomaster T14-ün JR yuvasından qidalandır (`~0.5 s < 1 s`) |
+
+### 9.3. Atomik Commit Jurnalının Xülasəsi (`9fb8e2c5..HEAD`)
 - `3a2d9f96` — `docs: muhit qurasdirilmasi ve hesabat senedinin ilkin strukturunu elave et`
 - `6fe079ad` — `config(esp32s3): 4MB flash hecmi, min_spiffs cedveli ve LittleFS fayl sistemini teyin et`
 - `3e730a7e` — `config(user_defines): FCC915 tezlik domeni ve lr1121-intern-01 binding phrase teyin et`
@@ -499,3 +587,22 @@ pio run -d src -e Unified_ESP32S3_LR1121_RX_via_UART
 - `013a356d` — `test(spi): Virtual LR1121 SPI cip emulyatoru, 16MHz/4MHz muqayisesi ve xeta ssenarileri testini elave et`
 - `ffc42b77` — `docs(report): bolme 4 LR1121 SPI protokolu, 6 sualin cavabi ve virtual cip simulyasiyasini elave et`
 - `34ceb3d4` — `test(uid-fhss): binding phrase->UID, FHSS seed/CRC hesablayicisi ve FCC915 link simulyatorunu elave et`
+- `52d650f6` — `docs(report): bolme 5 UID, FHSS toxumu, OTA CRC ve Bind mexanizmi analizini elave et`
+- `355c2578` — `test(crsf-air): CRSF 0xD5 dekoderi, LR1121 900MHz paket rejimleri ve Failsafe zamanlama simulyatorunu elave et`
+- `07a304cd` — `docs(report): bolme 6 CRSF/LoRa protokollari, 26B hex desifresi ve Failsafe analizini elave et`
+
+---
+
+## 10. Təhvil Veriləcək Materiallar (Deliverables) və Repo Yoxlama Cədvəli
+
+Tapşırıq sənədinin 10-cu bölməsində tələb olunan bütün artefaktların repozitoriyadakı dəqiq ünvanları:
+
+| № | Tələb olunan material (PDF Bölmə 10) | Repozitoriyadakı fayl / ünvan | Doğrulama statusu |
+| :---: | :--- | :--- | :--- |
+| 1 | Baza ExpressLRS klonu (`9fb8e2c`) və atomik Git tarixçəsi | `lr1121-esp32s3-link` budağı (`9fb8e2c5` bazalı) | Hər dəyişiklik səbəbi ilə ayrıca commit edilib |
+| 2 | 4 MB Flash və LittleFS PlatformIO hədəf düzəlişləri | `src/targets/esp32s3-tx.ini`, `src/targets/esp32s3-rx.ini` | `test_01_build_artifacts.py` ilə ikilik başlıqda doğrulandı |
+| 3 | `FCC915` və `lr1121-intern-01` konfiqurasiyası | `src/user_defines.txt` | `UID = [27, 145, 247, 170, 205, 123]`, `domain = 1` doğrulandı |
+| 4 | TX və RX üçün `hardware.json` (`radio_rfsw_ctrl` daxil) | `configs/tx_hardware.json`, `configs/rx_hardware.json` | `test_02_hardware_rfsw.py` və `littlefs.bin` ilə doğrulandı |
+| 5 | Müstəqil aşağı səviyyəli LR1121 SPI test eskizi (`16/4 MHz`) | `spi_test_sketch/platformio.ini`, `spi_test_sketch/src/main.cpp` | ESP32-S3 üçün yığıldı (`[SUCCESS]`) və `test_03` ilə simulyasiya olundu |
+| 6 | Avtomatlaşdırılmış simulyasiya və doğrulama test paketi | `simulations/test_01..test_05_*.py` | `python -m pytest simulations/ -v` → **`24 passed`** |
+| 7 | Müfəssəl mühəndislik hesabatı və diaqnostika jurnalı | `docs/HESABAT.md` | Bölmə 1–10 bütün suallar, düsturlar və kod istinadları ilə tamdır |
