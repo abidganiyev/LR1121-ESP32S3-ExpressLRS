@@ -1,66 +1,107 @@
-![Banner](https://github.com/ExpressLRS/ExpressLRS-Hardware/blob/master/img/banner.png?raw=true)
+# LR1121 + ESP32-S3: 915 MHz ExpressLRS Tək Link (`FCC915`)
 
-<center>
+Bu repozitoriya **iki ədəd eyni xüsusi ESP32-S3 (4 MB Flash) + Ebyte E80-900M2213S (Semtech LR1121, 32 MHz XOSC)** lövhəsi üzərində **915 MHz (`FCC915`) ExpressLRS TX/RX** rabitə linkinin sıfırdan qurulması, aşağı səviyyəli SPI sınağı, simulyasiya əsaslı doğrulanması və tam mühəndislik hesabatını əhatə edir.
 
-[![Release](https://img.shields.io/github/v/release/ExpressLRS/ExpressLRS?style=flat-square)](https://github.com/ExpressLRS/ExpressLRS/releases)
-[![Build Status](https://img.shields.io/github/actions/workflow/status/ExpressLRS/ExpressLRS/build.yml?logo=github&style=flat-square)](https://github.com/ExpressLRS/ExpressLRS/actions)
-[![License](https://img.shields.io/github/license/ExpressLRS/ExpressLRS?style=flat-square)](https://github.com/ExpressLRS/ExpressLRS/blob/master/LICENSE)
-[![Stars](https://img.shields.io/github/stars/ExpressLRS/ExpressLRS?style=flat-square)](https://github.com/ExpressLRS/ExpressLRS/stargazers)
-[![Chat](https://img.shields.io/discord/596350022191415318?color=%235865F2&logo=discord&logoColor=%23FFFFFF&style=flat-square)](https://discord.gg/expresslrs)
+Layihə tapşırıq şərtinə uyğun olaraq rəsmi **ExpressLRS (`9fb8e2c` / `9fb8e2c5`)** təmiz klonu üzərində qurulub; nüvə C++ koduna müdaxilə edilmədən yalnız zəruri hədəf/konfiqurasiya düzəlişləri və müstəqil sınaq modulları atomik Git commit-ləri ilə əlavə edilib.
 
-</center>
+---
 
-**ExpressLRS** is developed and maintained by **ExpressLRS LLC** and its passionate open source community, working together to advance reliable, high-performance radio control technology.
+## 1. Sabit Sistem Parametrləri
 
-## Support ExpressLRS
-You can support ExpressLRS by contributing code, testing new features, sharing your ideas, or helping others get started. We are exceptionally grateful for those who donate their time to our passion.
+| Parametr | Təyin Edilmiş Dəyər |
+| :--- | :--- |
+| **Lövhələr (2× eyni PCB)** | `ESP32-S3 (4 MB Flash)` + `Ebyte E80-900M2213S (Semtech LR1121)` — biri **TX**, biri **RX** |
+| **Baza Proşivka** | Rəsmi `ExpressLRS`, commit `9fb8e2c5` (`lr1121-esp32s3-link` budağı) |
+| **Yığma Hədəfləri (`env`)** | `Unified_ESP32S3_LR1121_TX_via_UART` və `Unified_ESP32S3_LR1121_RX_via_UART` (`0: Leave bare`) |
+| **Tezlik Domeni** | `FCC915` (`903.500 – 926.900 MHz`, `40` kanal, `600 kHz` addım, sync: `915.500 MHz`) |
+| **Binding Phrase → `UID`** | `lr1121-intern-01` → `UID = [27, 145, 247, 170, 205, 123]` (`0x1B 0x91 0xF7 0xAA 0xCD 0x7B`) |
+| **FHSS Seed / OTA CRC Init** | `0xF7AACD7F` / `0xC97B` (`OTA_VERSION_ID = 4`) |
+| **Efir Rejimi və TX Gücü** | `100Hz` (LoRa `BW 500 kHz`, `SF7`, `CR 4/7`, `8 B OTA4`, `-117 dBm`), Telemetriya `Std (1:32)`, `10 dBm` |
+| **RF Açarı (`DIO5/DIO6`)** | `"radio_rfsw_ctrl": [3, 0, 0, 2, 1, 3, 0, 0]`, `"radio_dcdc": true`, `"radio_rfo_hf": false` (`HP PA`) |
+| **Xarici İnterfeyslər** | **TX:** Radiomaster T14 (EdgeTX JR yuvası, `GPIO 4` 1-wire CRSF `400k Bd`) · **RX:** Betaflight FC `UART3 RX` (`GPIO 4`, `420k Bd`) |
 
-If you don't have time to lend a hand in that way but still want to have an impact, consider donating. Donations are used for infrastructure costs and to buy test equipment needed to further the project and make it securely accessible. ExpressLRS accepts donations through Open Collective, which provides recognition of donors and transparency on how that support is utilized.
+---
 
-[![Open Collective backers](https://img.shields.io/opencollective/backers/expresslrs?label=Open%20Collective%20backers&style=flat-square)](https://opencollective.com/expresslrs)
+## 2. Repozitoriyanın Strukturu və Təhvil Materialları
 
-We appreciate all forms of contribution and hope you will join us on Discord!
+```text
+LR1121_ESP32S3_ELRS/
+├── docs/
+│   └── HESABAT.md                         # Bölmə 1–10 üzrə müfəssəl mühəndislik hesabatı və diaqnostika jurnalı
+├── configs/
+│   ├── tx_hardware.json                   # TX pin xəritəsi (GPIO 4 yarım-dupleks 4/4) və E80 RF açar massivi
+│   └── rx_hardware.json                   # RX pin xəritəsi (GPIO 4 tək-çıxış -1/4) və E80 RF açar massivi
+├── spi_test_sketch/
+│   ├── platformio.ini                     # Müstəqil ESP32-S3 (4 MB) PlatformIO SPI sınaq layihəsi
+│   └── src/main.cpp                       # Sıfırdan yazılmış LR1121 aşağı səviyyəli SPI drayveri (16 MHz & 4 MHz)
+├── simulations/
+│   ├── test_01_build_artifacts.py         # 4 MB ikilik başlıq, partitions.bin və gömülmüş UID/FCC915/bare yoxlaması
+│   ├── test_02_hardware_rfsw.py           # C++ sxem uyğunluğu, pin təhlükəsizliyi, E80 RF açar və LittleFS imic testi
+│   ├── test_03_lr1121_spi_sim.py          # Virtual LR1121 SPI çip emulyatoru (16/4 MHz, XOSC 0x0020, 0xDF, t_BUSY)
+│   ├── test_04_uid_fhss_ota.py            # UID -> FHSS 240-addım generatoru və eyni/fərqli phrase efir simulyasiyası
+│   └── test_05_crsf_air_failsafe.py       # 26B CRSF (0xD5) bit dekoderi, 9 Sub-GHz LoRa rejimi və Failsafe xronologiyası
+└── src/
+    ├── user_defines.txt                   # MY_BINDING_PHRASE="lr1121-intern-01" və Regulatory_Domain_FCC_915
+    └── targets/
+        ├── esp32s3-tx.ini                 # 4MB flash, min_spiffs.csv və LittleFS fayl sistemi düzəlişi (TX)
+        └── esp32s3-rx.ini                 # 4MB flash, min_spiffs.csv və LittleFS fayl sistemi düzəlişi (RX)
+```
 
-## Website
-For general information on the project please refer to our guides on the [website](https://www.expresslrs.org/), and our [FAQ](https://www.expresslrs.org/faq/)
+> **Tam Hesabat:** Bütün sualların cavabları, hesablamalar, mənbə kodu sətir istinadları və diaqnostika cədvəlləri üçün baxın: **[`docs/HESABAT.md`](docs/HESABAT.md)**.
 
-## About
+---
 
-ExpressLRS is an open source Radio Link for Radio Control applications. Designed to be the best FPV Racing link, it is based on the fantastic Semtech **SX127x**/**SX1280** LoRa hardware combined with an Espressif or STM32 Processor. Using LoRa modulation as well as reduced packet size it achieves best in class range and latency. It achieves this using a highly optimized over-the-air packet structure, giving simultaneous range and latency advantages. It supports both 900 MHz and 2.4 GHz links, each with their own benefits. 900 MHz supports a maximum of 200 Hz packet rate, with higher penetration. 2.4 GHz supports a blistering fast 1000 Hz on [EdgeTX](http://edgetx.org/). With hundreds of different hardware targets from a wide range of hardware manufacturers, the choice of hardware is constantly growing, with different hardware suited to different requirements.
+## 3. İşi Təkrarlamaq Üçün Sürətli Başlanğıc (Quick Start)
 
-## Configurator
-To configure your ExpressLRS hardware, the ExpressLRS Configurator can be used, which is found here:
+### 3.1. ExpressLRS TX və RX Proşivkalarının Yığılması
+```cmd
+pio run -d src -e Unified_ESP32S3_LR1121_TX_via_UART
+pio run -d src -e Unified_ESP32S3_LR1121_RX_via_UART
+```
+*(Qeyd: RX yığımında çıxan konfiqurasiya menyusunda **`0` — `Leave bare (no configuration)`** seçilir.)*
 
-https://github.com/ExpressLRS/ExpressLRS-Configurator/releases/
+### 3.2. Müstəqil LR1121 SPI Test Eskizinin Yığılması
+```cmd
+pio run -d spi_test_sketch
+```
 
-## Community
-We have both a [Discord Server](https://discord.gg/expresslrs) and [Facebook Group](https://www.facebook.com/groups/636441730280366), which have great support for new users and constant ongoing development discussion
+### 3.3. Bütün Simulyasiya və İkilik Doğrulama Testlərinin İşə Salınması (`24 test`)
+```cmd
+if not exist src\data mkdir src\data
+copy /y configs\tx_hardware.json src\data\hardware.json
+pio run -d src -e Unified_ESP32S3_LR1121_TX_via_UART -t buildfs
+pio run -d src -e Unified_ESP32S3_LR1121_TX_via_UART
+python -m pytest simulations/ -v
+```
 
-## Features
+### 3.4. Fiziki Lövhələrə Terminaldan Yükləmə (`erase → uploadfs → upload`)
+> **Təhlükəsizlik:** Enerji verməzdən əvvəl **915 MHz anteni** qoşun! Eyni anda kompüterə **yalnız bir lövhə** taxın və bitdikdən sonra üzərinə **`TX`** / **`RX`** etiketi vurun.
 
-ExpressLRS has the following features:
+**1-ci Lövhə (TX):**
+```cmd
+pio run -d src -e Unified_ESP32S3_LR1121_TX_via_UART -t erase
+if not exist src\data mkdir src\data
+copy /y configs\tx_hardware.json src\data\hardware.json
+pio run -d src -e Unified_ESP32S3_LR1121_TX_via_UART -t uploadfs
+pio run -d src -e Unified_ESP32S3_LR1121_TX_via_UART -t upload
+```
 
-- Up to 1000 Hz Packet Rate
-- Telemetry (Betaflight Lua Compatibility)
-- Wifi Updates
-- Bluetooth or WiFi Sim Joystick
-- Oled & TFT Displays
-- 2.4 GHz, 900 MHz, and Dual-Band RC Link
-- SMD Antenna - allows for easier installation into micros
-- Supported receiver protocols: CRSF, SBUS, SUMD, HoTT Telemetry, MAVLink, and PWM
-- VTX and VRX Frequency adjustments from the Lua, including SmartAudio and Tramp support
-- Bind Phrases - no need for button binding
+**2-ci Lövhə (RX):**
+```cmd
+pio run -d src -e Unified_ESP32S3_LR1121_RX_via_UART -t erase
+copy /y configs\rx_hardware.json src\data\hardware.json
+pio run -d src -e Unified_ESP32S3_LR1121_RX_via_UART -t uploadfs
+pio run -d src -e Unified_ESP32S3_LR1121_RX_via_UART -t upload
+```
 
-with many more features on the way!
+### 3.5. Baza `9fb8e2c5` Commit-inə Nəzərən Edilmiş Bütün Dəyişikliklərin Yoxlanması
+```cmd
+git log --oneline 9fb8e2c5..HEAD
+git diff --stat 9fb8e2c5..HEAD
+```
 
-## Supported Hardware
+---
 
-ExpressLRS currently supports hardware from a wide range of manufacturers. In principle, the targets listed in the [ExpressLRS Configurator](https://github.com/ExpressLRS/ExpressLRS-Configurator/releases/) are tested and supported hardware.
-
-See [Hardware Selection](https://www.expresslrs.org/hardware/hardware-selection/) for guidance. We do not manufacture any of our hardware, so we can only provide limited support for faulty hardware.
-
-## Developers
-
-If you are a developer and would like to contribute to the project, feel free to join the [discord](https://discord.gg/expresslrs) and chat about bugs and issues. You can also look for issues at the [GitHub Issue Tracker](https://github.com/ExpressLRS/ExpressLRS/issues). The best thing to do is to submit a Pull Request to the GitHub Repository.
-
-![](https://github.com/ExpressLRS/ExpressLRS-Hardware/blob/master/img/community.png?raw=true)
+## 4. Mənbə və Lisenziya
+- Baza proşivka: [ExpressLRS/ExpressLRS](https://github.com/ExpressLRS/ExpressLRS) (commit `9fb8e2c5`, GPL-3.0 Lisenziyası — [`LICENSE`](LICENSE)).
+- Aparat sənədləri: Semtech LR1121 User Manual & Datasheet, Ebyte E80-900M2213S User Manual.
