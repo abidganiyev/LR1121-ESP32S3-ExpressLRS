@@ -8,3 +8,6 @@ src/.vscode
 src/data/*.ini
 src/data/*.json
 src/hardware
+.pytest_cache/
+__pycache__/
+spi_test_sketch/.pio/
