@@ -1,4 +1,4 @@
-# LR1121 + ESP32-S3: ExpressLRS 915 MHz Tək Link — Mühəndis Hesabatı
+# LR1121 + ESP32-S3: ExpressLRS 915 MHz Tək Link — Tam Hesabat
 
 ## Layihənin Sabit Parametrləri
 
