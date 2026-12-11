@@ -13,7 +13,7 @@
 
 ---
 
-## 1. İş Mühiti və Repozitoriya Hazırlığı (Mərhələ 1–2)
+## 1. İş Mühiti və Repozitoriya Hazırlığı
 
 ### 1.1. İstifadə olunan alətlər və versiyalar
 - **Əməliyyat sistemi:** Windows 11 (`10.0.26300.10248`)
@@ -67,7 +67,7 @@ flowchart LR
 
 ---
 
-## 3. Avadanlıq: Pinlər, RF Açarı (`radio_rfsw_ctrl`) və Qidalanma (Mərhələ 4)
+## 3. Avadanlıq: Pinlər, RF Açarı (`radio_rfsw_ctrl`) və Qidalanma
 
 ### 3.1. Pin xəritəsi və TX / RX `hardware.json` fərqinin əsaslandırılması
 Hər iki lövhə eyni fiziki sxemə malikdir və pinlər proşivkada sabit kodlanmır — `src/lib/OPTIONS/hardware.cpp` daxilindəki `fields[]` cədvəlinə uyğun olaraq JSON vasitəsilə ötürülür:
@@ -143,7 +143,7 @@ Semtech LR1121 User Manual (Bölmə 4.2.1) üzrə 8 baytlıq parametrin hər bay
 
 ---
 
-## 4. LR1121 SPI: Aşağı Səviyyəli Test Eskizi və Simulyasiya (Mərhələ 5)
+## 4. LR1121 SPI: Aşağı Səviyyəli Test Eskizi və Simulyasiya
 
 ### 4.1. Müstəqil PlatformIO layihəsinin arxitekturası (`spi_test_sketch/`, Commit `897e635e`)
 ExpressLRS kodundan heç bir funksiya kopyalanmadan `spi_test_sketch/` daxilində ESP32-S3 (4 MB Flash, USB CDC aktiv) üçün müstəqil sınaq proşivkası yazıldı və xətasız kompilasiya edildi (`pio run -d spi_test_sketch` → `[SUCCESS]`).
@@ -211,7 +211,6 @@ BUSY : ─────────────┐               ┌────�
 ---
 
 ## 5. İdentifikatorlar: `binding phrase` → `UID`
-## 5. İdentifikatorlar: `binding phrase` → `UID` (Mərhələ 6)
 
 ### 5.1. `src/python/build_flags.py` faylında `binding phrase` → `UID` çevrilmə alqoritmi
 `src/python/build_flags.py` (sətir 39–40 və 66–71) yığma zamanı `src/user_defines.txt` faylını sətir-sətir oxuyaraq aşağıdakı alqoritmi icra edir:
