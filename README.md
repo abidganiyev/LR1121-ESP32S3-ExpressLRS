@@ -26,6 +26,7 @@ Layihə tapşırıq şərtinə uyğun olaraq rəsmi **ExpressLRS (`9fb8e2c` / `9
 
 ```text
 LR1121_ESP32S3_ELRS/
+├── setup_windows_env.bat                  # Yeni Windows 10/11 cihazında tam avtomatik mühit quraşdırıcı (CMD)
 ├── docs/
 │   └── HESABAT.md                         # Bölmə 1–10 üzrə müfəssəl mühəndislik hesabatı və diaqnostika jurnalı
 ├── configs/
@@ -52,6 +53,13 @@ LR1121_ESP32S3_ELRS/
 ---
 
 ## 3. İşi Təkrarlamaq Üçün Sürətli Başlanğıc (Quick Start)
+
+### 3.0. Yeni Windows Cihazında Avtomatik Mühit Quraşdırılması (Tək Komanda)
+İlk dəfə istifadə olunan istənilən Windows 10/11 cihazında `cmd.exe` açaraq bu skripti işə salmaq kifayətdir (`LongPaths`, `Git >= 2.30`, `Python >= 3.10`, `pytest >= 7.0`, `VS Code` + `Extension`-lar, `PlatformIO CLI >= 6.1` və `PATH` ayarlarını yoxlayır, çatışmayanları avtomatik yükləyir, `.bin` imiclərini yığır və `24` testi doğrular):
+```cmd
+setup_windows_env.bat
+```
+*(Heç nə yükləmədən yalnız mövcud mühiti yoxlamaq üçün: `setup_windows_env.bat --check-only`)*
 
 ### 3.1. ExpressLRS TX və RX Proşivkalarının Yığılması
 ```cmd
